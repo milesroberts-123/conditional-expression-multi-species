@@ -1,0 +1,87 @@
+---
+title: "Annotate public rna-seq data"
+output: html_notebook
+---
+
+# packages
+
+```{r}
+rm(list = ls())
+library(tidyverse)
+library(data.table)
+```
+
+# load data
+
+```{r}
+athal_result <- fread("../../data/arabidopsis_thaliana_sra_result_2026-04-13.csv", data.table = F)
+
+names(athal_result)[1] <- "Experiment"
+
+athal_runinfo <- fread("../../data/arabidopsis_thaliana_sra_runinfo_2026-04-13.csv", data.table = F)
+
+athal_new <- merge(athal_runinfo, athal_result, by =  "Experiment")
+
+#athal_genetics <- readxl::read_excel("../../data/Table_S5_GENETICS-2023-306004.xlsx", sheet = "table S5")
+
+#athal_new <- athal_new[!(athal_new$Run %in% athal_genetics$Run),]
+
+# remove non-rna-seq 
+table(athal_new$LibraryStrategy)
+
+athal_new <- athal_new %>% filter(LibraryStrategy == "RNA-Seq")
+```
+
+## output bioproject ids
+
+```{r}
+
+```
+
+## remove unpublished data
+
+```{r}
+
+```
+
+# Annotations
+
+## progress
+
+```{r}
+
+length(unique(athal_new$BioProject))
+
+sort(table(athal_new$BioProject), decreasing = T)
+
+```
+
+## remove invalid runs
+
+```{r}
+
+#### mutants ####
+
+#### single-cell ####
+
+#### not RNA-seq ####
+
+```
+
+## study type
+
+```{r}
+
+#### field ####
+
+#### greenhouse ####
+
+#### growth chamber ####
+
+#### laboratory ####
+
+```
+
+## exposure type
+
+## tissue type
