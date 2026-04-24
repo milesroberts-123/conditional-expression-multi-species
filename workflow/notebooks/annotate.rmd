@@ -3,28 +3,46 @@ title: "Annotate public rna-seq data"
 output: html_notebook
 ---
 
+Goal: Annotate public RNA-seq samples with standard environment labels to enable comparison in downstream statistical analyses
+
+Some background:
+
+BioProject: a study
+BioSample: a tissue sample
+Runs: individual DNA-sequencing measurements
+
+Annotation procedure:
+
+Check for publication. If no PMID, paste BioProject into google to see if there are any results
+
 # packages
 
 ```{r}
 rm(list = ls())
 library(tidyverse)
 library(data.table)
+library(stringr)
+library(dplyr)
+library(purrr)
+
+today <- Sys.Date()
 ```
 
 # load data
 
-```{r}
-athal_result <- fread("../../data/arabidopsis_thaliana_sra_result_2026-04-13.csv", data.table = F)
+```{r warning=FALSE}
+athal_result <- fread("../../data/arabidopsis_thaliana_sra_result_2026-04-13.csv.gz", data.table = F)
 
 names(athal_result)[1] <- "Experiment"
 
-athal_runinfo <- fread("../../data/arabidopsis_thaliana_sra_runinfo_2026-04-13.csv", data.table = F)
+athal_runinfo <- fread("../../data/arabidopsis_thaliana_sra_runinfo_2026-04-13.csv.gz", data.table = F)
 
 athal_new <- merge(athal_runinfo, athal_result, by =  "Experiment")
 
-#athal_genetics <- readxl::read_excel("../../data/Table_S5_GENETICS-2023-306004.xlsx", sheet = "table S5")
+# subset to non-annotated runs
+athal_genetics <- readxl::read_excel("../../data/Table_S5_GENETICS-2023-306004.xlsx", sheet = "table S5")
 
-#athal_new <- athal_new[!(athal_new$Run %in% athal_genetics$Run),]
+athal_new <- athal_new[!(athal_new$Run %in% athal_genetics$Run),]
 
 # remove non-rna-seq 
 table(athal_new$LibraryStrategy)
@@ -34,13 +52,100 @@ athal_new <- athal_new %>% filter(LibraryStrategy == "RNA-Seq")
 
 ## output bioproject ids
 
-```{r}
-
+```{r eval=FALSE, include=FALSE}
+write.table(unique(athal_new$BioProject), paste("../../results/", today, "/athal_bioprojects.txt", sep = ""), sep = "\t", row.names = F, quote = F, col.names = F)
 ```
 
 ## remove unpublished data
 
 ```{r}
+new_pubs <- fread("../../results/2026-04-13/athal_pmids.txt")
+
+new_pubs <- new_pubs %>% filter(V2 != "")
+
+names(new_pubs) = c("BioProject", "PMID")
+
+athal_new <- merge(athal_new, new_pubs, by = "BioProject", all.x = T)
+
+athal_new <- athal_new %>% select(c("PMID", "BioProject", "BioSample", "Run", "Library Name", "SampleName", "Experiment Title", "Model"))
+
+# write.table(athal_new_pub, paste("../../results/", today, "/athal_phase2_runs.txt", sep = ""), sep = "\t", row.names = F, quote = F, col.names = F)
+```
+
+## add biosample data
+
+```{r}
+
+parse_entry <- function(entry_text) {
+  lines <- str_split(entry_text, "\n")[[1]]
+  lines <- str_trim(lines)
+  lines <- lines[lines != ""]
+  
+  out <- list()
+  
+  # Description (first line after index)
+  out$description <- str_remove(lines[1], "^[0-9]+:\\s*")
+  
+  # Identifiers
+  id_line <- lines[str_detect(lines, "^Identifiers:")]
+  if (length(id_line) > 0) {
+    out$BioSample <- str_match(id_line, "BioSample:\\s*([^;]+)")[,2]
+    out$sample_name <- str_match(id_line, "Sample name:\\s*([^;]+)")[,2]
+    out$sra <- str_match(id_line, "SRA:\\s*([^;]+)$")[,2]
+  }
+  
+  # Organism
+  org_line <- lines[str_detect(lines, "^Organism:")]
+  if (length(org_line) > 0) {
+    out$organism <- str_remove(org_line, "^Organism:\\s*")
+  }
+  
+  # Accession + ID
+  acc_line <- lines[str_detect(lines, "^Accession:")]
+  if (length(acc_line) > 0) {
+    out$accession <- str_match(acc_line, "Accession:\\s*([^\\s]+)")[,2]
+    out$id <- str_match(acc_line, "ID:\\s*([^\\s]+)")[,2]
+  }
+  
+  # Attributes block
+  attr_lines <- lines[str_detect(lines, "^/")]
+  if (length(attr_lines) > 0) {
+    for (l in attr_lines) {
+      key <- str_match(l, "^/([^=]+)=")[,2]
+      val <- str_match(l, '="([^"]*)"')[,2]
+      
+      # clean column names for R
+      key <- str_replace_all(key, "\\s+", "_")
+      
+      out[[key]] <- val
+    }
+  }
+  
+  return(out)
+}
+
+# ---- Main parser ----
+
+parse_file <- function(text) {
+  entries <- str_split(text, "\n(?=[0-9]+:)")[[1]]
+  parsed <- map(entries, parse_entry)
+  bind_rows(parsed)
+}
+
+
+txt <- readr::read_file("../../data/biosample_result.txt")
+
+biosample_data <- parse_file(txt)
+
+athal_new <- merge(athal_new, biosample_data, by = "BioSample", all.x = T)
+```
+
+## sort from largest to smallest bioproject
+
+```{r}
+athal_new <- athal_new %>%
+  mutate(BioProject = fct_infreq(BioProject)) %>%
+  arrange(BioProject)
 
 ```
 
@@ -49,28 +154,53 @@ athal_new <- athal_new %>% filter(LibraryStrategy == "RNA-Seq")
 ## progress
 
 ```{r}
-
 length(unique(athal_new$BioProject))
 
-sort(table(athal_new$BioProject), decreasing = T)
+sort(table(athal_new$study_type))
 
+sort(table(athal_new$tissue_type))
+
+sort(table(athal_new$BioProject), decreasing = T)[1:10]
+```
+
+## next bioproject
+```{r}
+# Keeps columns that have at least one non-NA value
+target <- athal_new[(athal_new$BioProject == "PRJEB89549"),]
+target <- target[,colSums(is.na(target)) < nrow(target)]
+```
+
+## add publication, if found
+
+```{r}
+athal_new$PMID[athal_new$BioProject == "PRJEB89549"] = "https://doi.org/10.64898/2026.03.02.709013"
+
+athal_new$PMID[athal_new$BioProject == "PRJEB109258"] = "https://doi.org/10.64898/2026.03.11.711176"
 ```
 
 ## remove invalid runs
 
 ```{r}
 
+#### unpublished ####
+athal_new <- athal_new %>% filter(BioProject != "PRJEB51241")
+
 #### mutants ####
 
-#### single-cell ####
+#### not mRNA-seq ####
 
-#### not RNA-seq ####
+#### single-cell ####
 
 ```
 
 ## study type
 
 ```{r}
+
+#### landscape ####
+
+athal_new$study_type[athal_new$BioProject == "PRJEB89549"] = "landscape"
+athal_new$study_type[athal_new$BioProject == "PRJEB109258"] = "landscape"
 
 #### field ####
 
@@ -84,4 +214,36 @@ sort(table(athal_new$BioProject), decreasing = T)
 
 ## exposure type
 
+```{r}
+#### unknown ####
+athal_new$exposure_type[athal_new$BioProject == "PRJEB89549"] = "unknown"
+athal_new$exposure_type[athal_new$BioProject == "PRJEB109258"] = "unknown"
+```
+
 ## tissue type
+
+```{r}
+
+#### leaf ####
+athal_new$tissue_type[athal_new$BioProject == "PRJEB89549"] = "leaf"
+athal_new$tissue_type[athal_new$BioProject == "PRJEB109258"] = "leaf"
+
+#### shoot ####
+
+#### root ####
+
+#### whole plant ####
+
+#### seed ####
+
+#### fruit/flower ####
+```
+
+## genotype
+
+```{r}
+
+
+```
+
+
